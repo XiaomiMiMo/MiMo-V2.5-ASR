@@ -95,6 +95,17 @@ class MiMoSampler:
         return scores
 
     def sample(self, scores: torch.Tensor, removed_tokens: list[int] | None = None):
+        # The default greedy ASR sampler keeps the entire vocabulary.
+        if (
+            type(self) is MiMoSampler
+            and not self.do_sample
+            and not removed_tokens
+            and not self.top_k
+            and self.temperature == 1.0
+            and self.top_p == 1.0
+        ):
+            return torch.argmax(scores, dim=-1)
+
         scores = self.process(scores)
         for t in removed_tokens or []:
             scores[:, t] = float("-inf")
@@ -393,9 +404,15 @@ class MiMoAudioForCausalLM(Qwen2PreTrainedModel):
         position_ids: torch.LongTensor,  # [B, new_T_group]
         past_key_values: Cache | None = None,
         cache_position: torch.LongTensor | None = None,  # [new_T_group]
+        _text_only_step: bool = False,
         **_kwargs,
     ):
-        inputs_embeds = self._prepare_input_embeds(input_ids)
+        if _text_only_step:
+            # Text groups mask the entire speech contribution to zero before
+            # the bias-free downcast, even after the input local transformer.
+            inputs_embeds = self.model.embed_tokens(input_ids[:, 0, :1].int())
+        else:
+            inputs_embeds = self._prepare_input_embeds(input_ids)
 
         outputs: BaseModelOutputWithPast = self.model(
             attention_mask=attention_mask,
@@ -741,6 +758,10 @@ class MiMoAudioForCausalLM(Qwen2PreTrainedModel):
                 stop_token_ids.update(criterion.stop_token_ids)
 
         model_kwargs = self._get_initial_cache_position(input_ids, model_kwargs)
+        # Reuse the sampler's existing branch decision on the next cached
+        # step. The initial prompt can contain both audio and text.
+        text_only_step = False
+        empty_speech = input_ids.new_tensor(self.speech_empty_ids).view(1, 1, -1)
 
         while self._has_unfinished_sequences(
             this_peer_finished,
@@ -761,7 +782,7 @@ class MiMoAudioForCausalLM(Qwen2PreTrainedModel):
                 with torch.compiler.set_stance("force_eager"):
                     outputs: MiMoAudioOutput = self(**model_inputs)
             else:
-                outputs: MiMoAudioOutput = self(**model_inputs)
+                outputs: MiMoAudioOutput = self(**model_inputs, _text_only_step=text_only_step)
 
             if synced_gpus and this_peer_finished:
                 continue  # don't waste resources running the code we don't need
@@ -780,15 +801,10 @@ class MiMoAudioForCausalLM(Qwen2PreTrainedModel):
 
             # Only Supports batch_size=1 here
             if next_text_tokens[0] != self.args.empty_idx:
-                zero_embed_tensor = torch.tensor(
-                    self.speech_empty_ids,
-                    device=next_text_tokens.device,
-                    dtype=input_ids.dtype,
-                )
-                next_speech_tokens = zero_embed_tensor.view(
-                    1, 1, self.audio_channels
-                ).expand(B, self.config.group_size, -1)
+                text_only_step = B == 1 and not self.training and not synced_gpus
+                next_speech_tokens = empty_speech.expand(B, self.config.group_size, -1)
             else:
+                text_only_step = False
                 next_speech_tokens = self.local_forward(
                     local_embeds=local_hidden_states,
                     tokens_dtype=next_text_tokens.dtype,
