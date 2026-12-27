@@ -203,17 +203,19 @@ class MimoAudio:
         self,
         input: Union[str, torch.Tensor],
     ):
+        """Accept a path or a (samples,) or (channels, samples) tensor at the tokenizer rate."""
+        target_sr = self.mimo_audio_tokenizer.config.sampling_rate
         if isinstance(input, torch.Tensor):
-            wav = input
+            wav, sr = input, target_sr
         else:
             wav, sr = torchaudio.load(input)
-            if wav.ndim == 2:
-                wav = wav.mean(dim=0)
-            wav = self.resample_audio_if_needed(wav, sr)
-        wav = wav.to(self.device)
+        if wav.ndim not in (1, 2) or wav.numel() == 0:
+            raise ValueError("Expected a nonempty waveform shaped (samples,) or (channels, samples)")
+        if wav.ndim == 2:
+            wav = wav.mean(dim=0)
+        wav = self.resample_audio_if_needed(wav, sr).to(self.device)
 
         # Split waveform into 30s chunks, tokenize each separately, then concatenate codes
-        target_sr = self.mimo_audio_tokenizer.config.sampling_rate
         chunk_samples = 30 * target_sr
         n_fft = self.mimo_audio_tokenizer.config.nfft
 
