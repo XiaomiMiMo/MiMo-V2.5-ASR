@@ -274,11 +274,7 @@ class StreamingInputSegment:
 
 
         input_ids = [
-            seg.to_input_id(
-                self.tokenizer,
-                self.group_size,
-                self.audio_channels,
-            )
+            seg.to_input_id(tokenizer, group_size, audio_channels)
             for seg in tokenized_segments
         ]
         
