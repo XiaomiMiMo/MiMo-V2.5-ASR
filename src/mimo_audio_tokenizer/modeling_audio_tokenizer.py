@@ -812,7 +812,9 @@ class MiMoAudioTokenizer(PreTrainedModel):
         return output
 
     @torch.no_grad()
-    def streaming_decode(self, codes_chunks, chunk_input_lengths, history_cache=StreamingCache(), streaming_config=StreamingConfig(), last_chunk=False):
+    def streaming_decode(self, codes_chunks, chunk_input_lengths, history_cache=None, streaming_config=StreamingConfig(), last_chunk=False):
+        if history_cache is None:
+            history_cache = StreamingCache()
         hidden_states = self.encoder.decode_vq(codes_chunks)
         input_lengths = []
         input_hidden_states = []
@@ -823,7 +825,7 @@ class MiMoAudioTokenizer(PreTrainedModel):
             start_idx += input_length
             if history_cache.hidden_states is not None:
                 sample_hidden_states = torch.cat([history_cache.hidden_states[i], sample_hidden_states], dim=0)
-                input_length += history_cache.hidden_states[i].size(0)
+                input_length = input_length + history_cache.hidden_states[i].size(0)
             input_hidden_states.append(sample_hidden_states)
             cache_hidden_states.append(sample_hidden_states.clone())
             input_lengths.append(input_length)
