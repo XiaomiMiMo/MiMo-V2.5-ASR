@@ -355,7 +355,10 @@ class MimoAudio:
 
         generated_ids = generated_ids.int().cpu().reshape(-1, self.audio_channels+1).T[:, prompt_length:]
 
-        text = generated_ids[0, ::self.group_size][:-1]
+        text = generated_ids[0, ::self.group_size]
+        # Reaching a length limit does not append a stop token.
+        if text.numel() and text[-1].item() in (self.tokenizer.eos_token_id, self.im_end_idx):
+            text = text[:-1]
         detokenized_text = self.tokenizer.decode(text, skip_special_tokens=False).strip().replace("<|empty|>", "").replace("<|eot|>", "").replace("<|eostm|>", "")
         print("Text channel:\t", detokenized_text)
 
